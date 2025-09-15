@@ -12,10 +12,16 @@
 (define-constant err-prerequisite-not-met (err u107))
 (define-constant err-path-already-completed (err u108))
 (define-constant err-invalid-path-step (err u109))
+(define-constant err-skill-not-found (err u110))
+(define-constant err-cannot-verify-self (err u111))
+(define-constant err-verification-exists (err u112))
+(define-constant err-invalid-skill (err u113))
 
 (define-data-var last-token-id uint u0)
 (define-data-var total-learners uint u0)
 (define-data-var next-path-id uint u1)
+(define-data-var next-skill-id uint u1)
+(define-data-var total-verifications uint u0)
 
 (define-map user-milestones principal (list 10 uint))
 (define-map user-completed-count principal uint)
@@ -26,6 +32,11 @@
 (define-map learning-paths uint {title: (string-ascii 50), description: (string-ascii 200), steps: (list 5 uint), creator: principal})
 (define-map user-path-progress principal (list 10 {path-id: uint, completed-steps: (list 5 uint), completed: bool}))
 (define-map path-certificates uint {path-id: uint, recipient: principal, completion-date: uint})
+
+(define-map skills uint {name: (string-ascii 30), category: (string-ascii 20), description: (string-ascii 100)})
+(define-map user-skills principal (list 15 {skill-id: uint, verified-count: uint, reputation-score: uint}))
+(define-map skill-verifications {verifier: principal, verified: principal, skill-id: uint} {verified: bool, timestamp: uint})
+(define-map user-reputation principal {total-verifications-given: uint, total-verifications-received: uint, reputation-score: uint})
 
 (define-read-only (get-last-token-id)
   (ok (var-get last-token-id))
@@ -77,6 +88,26 @@
 
 (define-read-only (get-next-path-id)
   (ok (var-get next-path-id))
+)
+
+(define-read-only (get-skill (skill-id uint))
+  (ok (map-get? skills skill-id))
+)
+
+(define-read-only (get-user-skills (user principal))
+  (ok (default-to (list) (map-get? user-skills user)))
+)
+
+(define-read-only (get-skill-verification (verifier principal) (verified principal) (skill-id uint))
+  (ok (map-get? skill-verifications {verifier: verifier, verified: verified, skill-id: skill-id}))
+)
+
+(define-read-only (get-user-reputation (user principal))
+  (ok (default-to {total-verifications-given: u0, total-verifications-received: u0, reputation-score: u0} (map-get? user-reputation user)))
+)
+
+(define-read-only (get-next-skill-id)
+  (ok (var-get next-skill-id))
 )
 
 (define-public (transfer (token-id uint) (sender principal) (recipient principal))
@@ -333,5 +364,114 @@
   (ok {
     total-paths: (- (var-get next-path-id) u1),
     total-certificates: (var-get last-token-id)
+  })
+)
+
+(define-public (create-skill (name (string-ascii 30)) (category (string-ascii 20)) (description (string-ascii 100)))
+  (let ((skill-id (var-get next-skill-id)))
+    (map-set skills skill-id {
+      name: name,
+      category: category,
+      description: description
+    })
+    (var-set next-skill-id (+ skill-id u1))
+    (ok skill-id)
+  )
+)
+
+(define-public (claim-skill (skill-id uint))
+  (let (
+    (skill-info (unwrap! (map-get? skills skill-id) err-skill-not-found))
+    (current-skills (default-to (list) (map-get? user-skills tx-sender)))
+  )
+    (let ((new-skill {skill-id: skill-id, verified-count: u0, reputation-score: u0}))
+      (let ((updated-skills (unwrap! (as-max-len? (append current-skills new-skill) u15) err-invalid-skill)))
+        (map-set user-skills tx-sender updated-skills)
+        (ok true)
+      )
+    )
+  )
+)
+
+(define-public (verify-skill (verified-user principal) (skill-id uint))
+  (let (
+    (skill-info (unwrap! (map-get? skills skill-id) err-skill-not-found))
+    (verification-key {verifier: tx-sender, verified: verified-user, skill-id: skill-id})
+    (existing-verification (map-get? skill-verifications verification-key))
+  )
+    (asserts! (not (is-eq tx-sender verified-user)) err-cannot-verify-self)
+    (asserts! (is-none existing-verification) err-verification-exists)
+    
+    (map-set skill-verifications verification-key {
+      verified: true,
+      timestamp: stacks-block-height
+    })
+    
+    (let (
+      (verifier-rep (default-to {total-verifications-given: u0, total-verifications-received: u0, reputation-score: u0} (map-get? user-reputation tx-sender)))
+      (verified-rep (default-to {total-verifications-given: u0, total-verifications-received: u0, reputation-score: u0} (map-get? user-reputation verified-user)))
+    )
+      (map-set user-reputation tx-sender {
+        total-verifications-given: (+ (get total-verifications-given verifier-rep) u1),
+        total-verifications-received: (get total-verifications-received verifier-rep),
+        reputation-score: (+ (get reputation-score verifier-rep) u1)
+      })
+      
+      (map-set user-reputation verified-user {
+        total-verifications-given: (get total-verifications-given verified-rep),
+        total-verifications-received: (+ (get total-verifications-received verified-rep) u1),
+        reputation-score: (+ (get reputation-score verified-rep) u2)
+      })
+      
+      (var-set total-verifications (+ (var-get total-verifications) u1))
+      (ok true)
+    )
+  )
+)
+
+(define-public (update-skill-verification-count (user principal) (skill-id uint))
+  (let (
+    (current-skills (default-to (list) (map-get? user-skills user)))
+    (updated-skills (map increment-skill-verification current-skills))
+  )
+    (map-set user-skills user updated-skills)
+    (ok true)
+  )
+)
+
+(define-private (increment-skill-verification (skill {skill-id: uint, verified-count: uint, reputation-score: uint}))
+  {
+    skill-id: (get skill-id skill),
+    verified-count: (+ (get verified-count skill) u1),
+    reputation-score: (+ (get reputation-score skill) u3)
+  }
+)
+
+(define-public (get-skill-leaderboard (skill-id uint))
+  (let ((skill-info (unwrap! (map-get? skills skill-id) err-skill-not-found)))
+    (ok {
+      skill-name: (get name skill-info),
+      total-verifications: (var-get total-verifications)
+    })
+  )
+)
+
+(define-public (calculate-trust-score (user1 principal) (user2 principal))
+  (let (
+    (user1-rep (default-to {total-verifications-given: u0, total-verifications-received: u0, reputation-score: u0} (map-get? user-reputation user1)))
+    (user2-rep (default-to {total-verifications-given: u0, total-verifications-received: u0, reputation-score: u0} (map-get? user-reputation user2)))
+  )
+    (ok {
+      user1-reputation: (get reputation-score user1-rep),
+      user2-reputation: (get reputation-score user2-rep),
+      combined-trust: (+ (get reputation-score user1-rep) (get reputation-score user2-rep))
+    })
+  )
+)
+
+(define-public (get-verification-statistics)
+  (ok {
+    total-verifications: (var-get total-verifications),
+    total-skills: (- (var-get next-skill-id) u1)
   })
 )

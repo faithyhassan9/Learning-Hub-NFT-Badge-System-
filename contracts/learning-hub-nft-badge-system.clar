@@ -16,6 +16,10 @@
 (define-constant err-cannot-verify-self (err u111))
 (define-constant err-verification-exists (err u112))
 (define-constant err-invalid-skill (err u113))
+(define-constant err-badge-not-found (err u114))
+(define-constant err-badge-not-expired (err u115))
+(define-constant err-renewal-requirement-not-met (err u116))
+(define-constant badge-expiration-blocks u52560)
 
 (define-data-var last-token-id uint u0)
 (define-data-var total-learners uint u0)
@@ -37,6 +41,7 @@
 (define-map user-skills principal (list 15 {skill-id: uint, verified-count: uint, reputation-score: uint}))
 (define-map skill-verifications {verifier: principal, verified: principal, skill-id: uint} {verified: bool, timestamp: uint})
 (define-map user-reputation principal {total-verifications-given: uint, total-verifications-received: uint, reputation-score: uint})
+(define-map badge-expiration uint {issued-at: uint, expires-at: uint, renewed-at: (optional uint), renewal-count: uint})
 
 (define-read-only (get-last-token-id)
   (ok (var-get last-token-id))
@@ -108,6 +113,28 @@
 
 (define-read-only (get-next-skill-id)
   (ok (var-get next-skill-id))
+)
+
+(define-read-only (get-badge-expiration (token-id uint))
+  (ok (map-get? badge-expiration token-id))
+)
+
+(define-read-only (is-badge-expired (token-id uint))
+  (let ((expiration-data (map-get? badge-expiration token-id)))
+    (match expiration-data
+      exp-info (ok (> stacks-block-height (get expires-at exp-info)))
+      (ok false)
+    )
+  )
+)
+
+(define-read-only (get-badge-renewal-count (token-id uint))
+  (let ((expiration-data (map-get? badge-expiration token-id)))
+    (match expiration-data
+      exp-info (ok (get renewal-count exp-info))
+      (ok u0)
+    )
+  )
 )
 
 (define-public (transfer (token-id uint) (sender principal) (recipient principal))
@@ -209,19 +236,76 @@
   )
     (asserts! (>= completed-count u10) err-milestone-not-completed)
     (asserts! (is-none (index-of user-badge-list u3)) err-badge-already-earned)
-    
+
     (try! (nft-mint? learning-badge new-token-id recipient))
     (map-set badge-metadata new-token-id {
       badge-type: "Gold",
       milestone-requirement: u10,
       description: "Completed 10 learning milestones"
     })
-    
+
     (let ((updated-badges (unwrap! (as-max-len? (append user-badge-list u3) u20) err-invalid-badge-type)))
       (map-set user-badges recipient updated-badges)
       (var-set last-token-id new-token-id)
       (ok new-token-id)
     )
+  )
+)
+
+(define-public (set-badge-expiration (token-id uint))
+  (let (
+    (current-block stacks-block-height)
+    (expiration-block (+ current-block badge-expiration-blocks))
+  )
+    (map-set badge-expiration token-id {
+      issued-at: current-block,
+      expires-at: expiration-block,
+      renewed-at: none,
+      renewal-count: u0
+    })
+    (ok true)
+  )
+)
+
+(define-public (renew-badge (token-id uint))
+  (let (
+    (badge-owner (unwrap! (nft-get-owner? learning-badge token-id) err-badge-not-found))
+    (expiration-data (unwrap! (map-get? badge-expiration token-id) err-badge-not-found))
+    (current-block stacks-block-height)
+    (is-expired (> current-block (get expires-at expiration-data)))
+    (completed-count (default-to u0 (map-get? user-completed-count badge-owner)))
+  )
+    (asserts! (is-eq tx-sender badge-owner) err-not-token-owner)
+    (asserts! is-expired err-badge-not-expired)
+    (asserts! (>= completed-count u1) err-renewal-requirement-not-met)
+
+    (let (
+      (new-expiration-block (+ current-block badge-expiration-blocks))
+      (new-renewal-count (+ (get renewal-count expiration-data) u1))
+    )
+      (map-set badge-expiration token-id {
+        issued-at: (get issued-at expiration-data),
+        expires-at: new-expiration-block,
+        renewed-at: (some current-block),
+        renewal-count: new-renewal-count
+      })
+      (ok new-renewal-count)
+    )
+  )
+)
+
+(define-public (batch-renew-badges (token-ids (list 10 uint)))
+  (fold batch-renew-badge-iter token-ids (ok (list)))
+)
+
+(define-private (batch-renew-badge-iter (token-id uint) (previous-result (response (list 10 uint) uint)))
+  (match previous-result
+    success-list
+      (match (renew-badge token-id)
+        success (ok (unwrap! (as-max-len? (append success-list token-id) u10) (err u999)))
+        error (err error)
+      )
+    error (err error)
   )
 )
 

@@ -19,6 +19,7 @@
 (define-constant err-badge-not-found (err u114))
 (define-constant err-badge-not-expired (err u115))
 (define-constant err-renewal-requirement-not-met (err u116))
+(define-constant err-soulbound-transfer (err u117))
 (define-constant badge-expiration-blocks u52560)
 
 (define-data-var last-token-id uint u0)
@@ -42,6 +43,7 @@
 (define-map skill-verifications {verifier: principal, verified: principal, skill-id: uint} {verified: bool, timestamp: uint})
 (define-map user-reputation principal {total-verifications-given: uint, total-verifications-received: uint, reputation-score: uint})
 (define-map badge-expiration uint {issued-at: uint, expires-at: uint, renewed-at: (optional uint), renewal-count: uint})
+(define-map badge-soulbound uint bool)
 
 (define-read-only (get-last-token-id)
   (ok (var-get last-token-id))
@@ -140,6 +142,9 @@
 (define-public (transfer (token-id uint) (sender principal) (recipient principal))
   (begin
     (asserts! (is-eq tx-sender sender) err-not-token-owner)
+    (let ((locked (default-to false (map-get? badge-soulbound token-id))))
+      (asserts! (not locked) err-soulbound-transfer)
+    )
     (nft-transfer? learning-badge token-id sender recipient)
   )
 )
@@ -195,6 +200,7 @@
       milestone-requirement: u3,
       description: "Completed 3 learning milestones"
     })
+    (map-set badge-soulbound new-token-id true)
     
     (let ((updated-badges (unwrap! (as-max-len? (append user-badge-list u1) u20) err-invalid-badge-type)))
       (map-set user-badges recipient updated-badges)
@@ -219,6 +225,7 @@
       milestone-requirement: u5,
       description: "Completed 5 learning milestones"
     })
+    (map-set badge-soulbound new-token-id true)
     
     (let ((updated-badges (unwrap! (as-max-len? (append user-badge-list u2) u20) err-invalid-badge-type)))
       (map-set user-badges recipient updated-badges)
@@ -243,6 +250,7 @@
       milestone-requirement: u10,
       description: "Completed 10 learning milestones"
     })
+    (map-set badge-soulbound new-token-id true)
 
     (let ((updated-badges (unwrap! (as-max-len? (append user-badge-list u3) u20) err-invalid-badge-type)))
       (map-set user-badges recipient updated-badges)
@@ -411,10 +419,23 @@
       milestone-requirement: u0,
       description: (get title path-info)
     })
+    (map-set badge-soulbound new-token-id true)
     
     (var-set last-token-id new-token-id)
     (ok new-token-id)
   )
+)
+
+(define-public (set-badge-soulbound (token-id uint) (value bool))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (map-set badge-soulbound token-id value)
+    (ok value)
+  )
+)
+
+(define-read-only (is-badge-soulbound (token-id uint))
+  (ok (default-to false (map-get? badge-soulbound token-id)))
 )
 
 (define-private (check-path-completion (user principal) (path-id uint))

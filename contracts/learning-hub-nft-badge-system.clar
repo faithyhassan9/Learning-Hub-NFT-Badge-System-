@@ -20,13 +20,16 @@
 (define-constant err-badge-not-expired (err u115))
 (define-constant err-renewal-requirement-not-met (err u116))
 (define-constant err-soulbound-transfer (err u117))
+(define-constant err-metadata-manager-only (err u118))
 (define-constant badge-expiration-blocks u52560)
+(define-constant default-token-uri "https://learning-hub.io/badge/metadata/{id}")
 
 (define-data-var last-token-id uint u0)
 (define-data-var total-learners uint u0)
 (define-data-var next-path-id uint u1)
 (define-data-var next-skill-id uint u1)
 (define-data-var total-verifications uint u0)
+(define-data-var metadata-manager principal contract-owner)
 
 (define-map user-milestones principal (list 10 uint))
 (define-map user-completed-count principal uint)
@@ -44,13 +47,20 @@
 (define-map user-reputation principal {total-verifications-given: uint, total-verifications-received: uint, reputation-score: uint})
 (define-map badge-expiration uint {issued-at: uint, expires-at: uint, renewed-at: (optional uint), renewal-count: uint})
 (define-map badge-soulbound uint bool)
+(define-map token-uris uint (string-ascii 256))
 
 (define-read-only (get-last-token-id)
   (ok (var-get last-token-id))
 )
 
 (define-read-only (get-token-uri (token-id uint))
-  (ok (some "https://learning-hub.io/badge/metadata/{id}"))
+  (let ((custom-uri (map-get? token-uris token-id)))
+    (ok (some (default-to default-token-uri custom-uri)))
+  )
+)
+
+(define-read-only (get-metadata-manager)
+  (ok (var-get metadata-manager))
 )
 
 (define-read-only (get-owner (token-id uint))
@@ -579,4 +589,30 @@
     total-verifications: (var-get total-verifications),
     total-skills: (- (var-get next-skill-id) u1)
   })
+)
+
+(define-public (set-metadata-manager (new-manager principal))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set metadata-manager new-manager)
+    (ok new-manager)
+  )
+)
+
+(define-public (set-token-uri (token-id uint) (token-uri (string-ascii 256)))
+  (begin
+    (asserts! (is-eq tx-sender (var-get metadata-manager)) err-metadata-manager-only)
+    (asserts! (is-some (nft-get-owner? learning-badge token-id)) err-badge-not-found)
+    (map-set token-uris token-id token-uri)
+    (ok token-uri)
+  )
+)
+
+(define-public (clear-token-uri (token-id uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get metadata-manager)) err-metadata-manager-only)
+    (asserts! (is-some (nft-get-owner? learning-badge token-id)) err-badge-not-found)
+    (map-delete token-uris token-id)
+    (ok true)
+  )
 )
